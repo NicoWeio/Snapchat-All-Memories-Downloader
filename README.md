@@ -16,11 +16,11 @@ This script will download all your Snapchat memories in bulk, **including the ti
 - Extract the zip-file received from Snapchat in the same folder
 - Run the script:
     - Requirements: Python3.10+
-    - Install the required packages: 
+    - Install the required packages:
 	```
 	pip install -r requirements.txt
 	```
-    - Run the script: 
+    - Run the script:
     ```
     python main.py
     ```
@@ -47,4 +47,4 @@ options:
 ## Trouble Shooting
 1. Make sure you get a fresh zip-file before running the script, links will expire over time
 2. If you are missing the `memories_history.json` file, make sure you selected the right options in the export configuration
-3. Still problems? please make a new [issue](https://github.com/ToTheMax/Snapchat-All-Memories-Downloader/issues) 
+3. Still problems? please make a new [issue](https://github.com/ToTheMax/Snapchat-All-Memories-Downloader/issues)

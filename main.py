@@ -10,6 +10,7 @@ from pathlib import Path
 import exif
 import httpx
 from pydantic import BaseModel, Field, field_validator
+from tenacity import AsyncRetrying, retry_if_exception, stop_after_attempt, wait_exponential_jitter
 from tqdm.asyncio import tqdm
 
 
@@ -51,14 +52,45 @@ def load_memories(json_path: Path) -> list[Memory]:
     return [Memory(**item) for item in data["Saved Media"]]
 
 
+_RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
+
+
+def _is_retryable_httpx_exception(exc: BaseException) -> bool:
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code in _RETRYABLE_STATUS_CODES
+    return isinstance(exc, (httpx.TransportError, httpx.TimeoutException))
+
+
+def _format_error(exc: BaseException) -> str:
+    if isinstance(exc, httpx.HTTPStatusError):
+        try:
+            method = exc.request.method
+            url = str(exc.request.url)
+        except Exception:
+            method, url = "?", "?"
+        return f"HTTP {exc.response.status_code} for {method} {url}"
+
+    message = str(exc)
+    if message:
+        return f"{type(exc).__name__}: {message}"
+    return repr(exc)
+
+
 async def get_cdn_url(download_link: str) -> str:
     async with httpx.AsyncClient(timeout=30.0) as client:
-        response = await client.post(
-            download_link,
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-        )
-        response.raise_for_status()
-        return response.text.strip()
+        async for attempt in AsyncRetrying(
+            stop=stop_after_attempt(5),
+            wait=wait_exponential_jitter(initial=0.5, max=8.0),
+            retry=retry_if_exception(_is_retryable_httpx_exception),
+            reraise=True,
+        ):
+            with attempt:
+                response = await client.post(
+                    download_link,
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
+                )
+                response.raise_for_status()
+                return response.text.strip()
 
 
 def add_exif_data(image_path: Path, memory: Memory):
@@ -79,10 +111,10 @@ def add_exif_data(image_path: Path, memory: Memory):
                 minutes = int(minutes_decimal)
                 seconds = (minutes_decimal - minutes) * 60
                 return (degrees, minutes, seconds)
-            
+
             lat_dms = decimal_to_dms(memory.latitude)
             lon_dms = decimal_to_dms(memory.longitude)
-            
+
             img.gps_latitude = lat_dms
             img.gps_latitude_ref = "N" if memory.latitude >= 0 else "S"
             img.gps_longitude = lon_dms
@@ -104,8 +136,15 @@ async def download_memory(
             output_path = output_dir / f"{memory.filename}{ext}"
 
             async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
-                response = await client.get(cdn_url)
-                response.raise_for_status()
+                async for attempt in AsyncRetrying(
+                    stop=stop_after_attempt(5),
+                    wait=wait_exponential_jitter(initial=0.5, max=8.0),
+                    retry=retry_if_exception(_is_retryable_httpx_exception),
+                    reraise=True,
+                ):
+                    with attempt:
+                        response = await client.get(cdn_url)
+                        response.raise_for_status()
 
                 output_path.write_bytes(response.content)
 
@@ -117,7 +156,7 @@ async def download_memory(
 
                 return True, len(response.content)
         except Exception as e:
-            print(f"\nError: {e}")
+            print(f"\nError downloading {memory.filename}: {_format_error(e)}")
             return False, 0
 
 
